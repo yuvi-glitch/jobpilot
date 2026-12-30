@@ -5,20 +5,34 @@ const icon=name=>`<svg aria-hidden="true"><use href="/web/icons.svg#${name}"></u
 $$('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
 let S,Q,page='find',selected='',order='Recommended',picking=false,chosen=new Set(),filters={},shown=[],limit=40,pending=[],timer,poll,searching=false
 const D=$('#dialog'),desc={},mobile=()=>matchMedia('(max-width:850px)').matches
-async function api(path,data){
+async function api(path,data,binary=false){
  const r=await fetch('/api/'+path,{headers:{'x-jobpilot':'local',...(data instanceof FormData?{}:{'content-type':'application/json'})},method:data===undefined?'GET':'POST',body:data instanceof FormData?data:JSON.stringify(data)})
- const json=await r.json()
+ if(r.ok&&binary)return r.blob()
+ const json=await r.json().catch(()=>({detail:'Jobpilot is busy or disconnected. Please try again.'}))
  if(!r.ok)throw Error(typeof json.detail==='string'?json.detail:json.detail?.map?.(x=>x.loc.at(-1)+' — '+x.msg).join(' · ')||'Request failed. Try again.')
  return json
 }
 function toast(msg){clearTimeout(timer);$('#toast').hidden=false;$('#toast').textContent=msg;timer=setTimeout(()=>$('#toast').hidden=true,4200)}
 function date(s){if(!s)return 'Date unavailable';const d=Math.floor((Date.now()/1000-s)/86400);return d<=0?'Today':d===1?'Yesterday':d<31?d+' days ago':new Date(s*1000).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})}
+function postedAt(job){
+ return job.date_kind!=='updated'&&job.date>0&&job.date<=Date.now()/1000?job.date:0
+}
+function postedLabel(job,exact=false){
+ if(!job.date||job.date>Date.now()/1000)return 'Posting date unavailable'
+ const label=job.date_kind==='updated'?'Updated ':'Posted '
+ const hours=Math.floor((Date.now()/1000-job.date)/3600)
+ const relative=hours<1?'under an hour ago':hours<24?hours+'h ago':Math.floor(hours/24)+'d ago'
+ const full=new Date(job.date*1000).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})
+ return label+(exact||hours>=720?full:relative)
+}
 function salary(s){
  if(!s?.length)return ''
  const [currency,...values]=s
  return currency==='INR'?'₹'+values.map(n=>+(n/100000).toFixed(2)).join('–')+' LPA':values.map(n=>new Intl.NumberFormat('en-US',{style:'currency',currency,maximumFractionDigits:0}).format(n)).join(' – ')
 }
 function labelQuery(){
+ resumeLabel()
+ $('#scopeLabel').textContent=scopes[Q.scope||'worldwide']+(Q.scope==='countries'?' · '+Q.countries.join(', '):'')
  $('#expLabel').textContent=Q.years==null?'Experience':Q.years+' yrs'
  $('#payLabel').textContent=Q.salary?salary([Q.currency,Q.salary])+'+':'Salary'
 }
@@ -26,7 +40,8 @@ function avatar(){
  $('#avatar').innerHTML=S.profile.first?esc((S.profile.first[0]+S.profile.last[0]).toUpperCase()):icon('user-round')
 }
 function begin(){
- Q={...S.last.query}
+ Q={scope:"worldwide",countries:[],unknown:true,...S.last.query,cached_only:false}
+ $("#locations").innerHTML=[...new Set([...S.countries.map(c=>c.name),...Object.values(S.cities).flatMap(list=>list.split("|"))])].map(x=>'<option value="'+esc(x)+'">').join("")
  $('#role').value=Q.role;$('#location').value=Q.location
  labelQuery();avatar();render()
  if(S.running)watch()
@@ -43,19 +58,27 @@ function recommended(rows){
   if(!grouped.has(j.company))grouped.set(j.company,[])
   grouped.get(j.company).push(j)
  }
- const out=[]
- for(let n=0;out.length<rows.length;n++)for(const items of grouped.values())if(n<items.length)out.push(items[n])
+ const rounds=[]
+ for(const items of grouped.values())items.forEach((j,n)=>(rounds[n]??=[]).push(j))
+ const out=rounds.flat()
  if(!rows.some(j=>j.score))return out
  return out.sort((a,b)=>Number(oldListing(a))-Number(oldListing(b))||(b.score||0)-(a.score||0)||b.date-a.date)
 }
 function filterJobs(){
- let rows=jobs().filter(j=>(!filters.source||j.source===filters.source)&&(!filters.remote||j.mode==='Remote')&&(!filters.auto||j.apply)&&(!filters.since||j.date>=Date.now()/1000-86400*filters.since)&&(!filters.company||j.company.toLowerCase().includes(filters.company.toLowerCase()))&&(!filters.status||S.apps[j.id]?.status===filters.status))
- if(order==='Newest')rows.sort((a,b)=>b.date-a.date)
+ let rows=jobs().filter(j=>(!filters.source||j.source===filters.source)&&(!filters.remote||j.mode==='Remote')&&(!filters.auto||j.apply)&&(!filters.since||postedAt(j)>=Date.now()/1000-86400*filters.since)&&(!filters.company||j.company.toLowerCase().includes(filters.company.toLowerCase()))&&(!filters.status||S.apps[j.id]?.status===filters.status))
+ rows=rows.filter(j=>(!filters.role||j.role.toLowerCase().includes(filters.role.toLowerCase()))&&
+  (!filters.city||(j.locations||[j.location]).some(place=>place.toLowerCase().includes(filters.city.toLowerCase())))&&
+  (!filters.country||(j.countries||[]).includes(filters.country)||filters.country==='unknown'&&!j.countries?.length)&&
+  (!filters.mode||j.mode===filters.mode)&&(!filters.score||j.score>=Number(filters.score))&&
+  ['sponsorship','relocation','remote_india','remote_worldwide'].every(key=>!filters[key]||(j.eligibility?.[key]?.value||'unknown')===filters[key]))
+ if(order==='Highest match')rows.sort((a,b)=>(b.score||0)-(a.score||0)||b.date-a.date)
+ if(order==='Newest')rows.sort((a,b)=>postedAt(b)-postedAt(a))
  if(order==='Company')rows.sort((a,b)=>a.company.localeCompare(b.company))
  if(order==='Recommended')rows=recommended(rows)
  return rows
 }
 const isSaved=j=>S.saved.some(i=>i.id===j.id)
+const canPick=j=>!!j.apply&&eligible(j)
 const eligible=j=>!S.apps[j.id]||['Failed','Stopped'].includes(S.apps[j.id].status)
 function logo(j,big=false){
  let b=j.brand==='grafanalabs'?'grafana':j.brand
@@ -63,13 +86,14 @@ function logo(j,big=false){
 }
 function heading(j,big=false){
  let saved=isSaved(j)
- return `<div class="row">${picking&&!big&&eligible(j)?'<input aria-label="Select job" type="checkbox" data-pick="'+j.id+'" '+(chosen.has(j.id)?'checked':'')+'>':''}
- ${logo(j,big)}<div class="grow"><h${big?2:3}>${esc(j.role)}</h${big?2:3}><div class="company">${esc(j.company)}<span>·</span>${esc(j.location||'Location not listed')}</div></div>
+ const place=j.locations?.length>3?j.locations.slice(0,2).join(' · ')+' +'+(j.locations.length-2)+' locations':j.location||'Location not listed'
+ return `<div class="row">${picking&&!big&&canPick(j)?'<input aria-label="Select job" type="checkbox" data-pick="'+j.id+'" '+(chosen.has(j.id)?'checked':'')+'>':''}
+ ${logo(j,big)}<div class="grow"><h${big?2:3}>${esc(j.role)}</h${big?2:3}><div class="company">${esc(j.company)}<span>·</span>${esc(place)}</div></div>
  <button class="bookmark iconbtn ${saved?'on':''}" data-save="${j.id}" aria-pressed="${saved}" aria-label="${saved?'Unsave':'Save'} ${esc(j.role)}">${icon('bookmark')}</button></div>`
 }
 function chips(j,big=false){
  let exp=j.exp.length?j.exp.join('–')+(j.exp.length===1?'+':'')+' yrs':''
- return '<div class="chips">'+[['briefcase',exp],['wallet',salary(j.salary)||j.pay||'Not disclosed'],['building-2',j.mode],['clock-3',j.kind],['calendar-days',big?date(j.date):'']].filter(([i,t])=>t).map(([i,t])=>'<span class="chip">'+icon(i)+esc(t)+'</span>').join('')+'</div>'
+ return '<div class="chips">'+[['briefcase',exp],['wallet',jobPay(j)],['building-2',j.mode],['clock-3',j.kind],['calendar-days',big?postedLabel(j,true):'']].filter(([i,t])=>t).map(([i,t])=>'<span class="chip">'+icon(i)+esc(t)+'</span>').join('')+'</div>'
 }
 function status(a){return '<span class="tracked '+(['Applied','Interview'].includes(a.status)?'done':'')+'">'+esc(a.status)+'</span>'}
 function why(j){
@@ -77,11 +101,29 @@ function why(j){
 }
 function card(j){
  const a=S.apps[j.id]
- return `<div class="card ${selected===j.id?'selected':''}" tabindex="0" data-job="${j.id}">${heading(j)}${chips(j)}${why(j)}
+ const flags=['sponsorship','relocation','remote_india'].filter(key=>j.eligibility?.[key]?.value==='yes')
+ return `<div class="card ${selected===j.id?'selected':''}" tabindex="0" data-job="${j.id}">${heading(j)}${chips(j)}${why(j)}${resumeEvidence(j)}
+ ${flags.length?'<div class="eligibility-preview">'+flags.map(k=>esc(qualifications[k])).join(' · ')+'</div>':''}
  <div class="meta">${page==='apps'?status(a):'<span class="source">'+esc(j.source)+(j.imported?' · Imported':'')+'</span>'}
- <span class="auto"></span>${page!=='apps'&&a?status(a):''}${icon('clock-3')}${date(page==='apps'?a.stamp:j.date)}</div></div>`
+ <span class="auto"></span>${page!=='apps'&&a?status(a):''}${icon('clock-3')}${page==='apps'?date(a.stamp):postedLabel(j)}${external(j.url,'Original posting')}</div></div>`
 }
 function render(){
+ $('#resume-view').hidden=page!=='resume'
+ $('#source-view').hidden=page!=='sources'
+ for(const selector of ['#toolbar','#layout'])$(selector).hidden=['sources','resume'].includes(page)
+ $$('nav button').forEach(b=>b.classList.toggle('active',b.dataset.nav===page))
+ if(page==='resume'){
+  for(const selector of ['#hero','#portals','#insights','#batch'])$(selector).hidden=true
+  document.title='Resume · Jobpilot'
+  showStudio()
+  return
+ }
+ if(page==='sources'){
+  for(const selector of ['#hero','#portals','#insights','#batch'])$(selector).hidden=true
+  document.title='Sources · Jobpilot'
+  showSources().catch(e=>toast(e.message))
+  return
+ }
  shown=filterJobs()
  if(!shown.some(j=>j.id===selected))selected=shown[0]?.id
  if(!selected)document.body.classList.remove('focused')
@@ -92,20 +134,22 @@ function render(){
  document.title=title+' · Jobpilot'
  let active=Object.values(filters).filter(Boolean).length
  $('#toolbar').innerHTML=`<h2>${title}</h2><span class="count">${shown.length}</span>
- ${page==='find'?'<button class="subtle" data-action="settings">'+icon('layers-3')+(S.last.sample?'Starter results':S.last.report.filter(r=>r[4]).length+' sources')+'</button>':''}
+ ${page==='find'?'<button class="subtle" data-nav="sources">'+icon('layers-3')+(S.last.sample?'Starter results':(S.last.summary?.succeeded??S.last.report.filter(r=>r[4]).length)+' live sources')+'</button>':''}
  <span class="push"></span>
  ${page==='apps'?(S.running?'<button class="danger small" data-action="stop">Stop batch</button>':''):'<button class="outline small" data-action="pick">'+icon('square-check-big')+(picking?'Cancel':'Select jobs')+'</button>'}
  <button class="outline small" data-action="filters">${icon('sliders-horizontal')}Filters${active?' ('+active+')':''}</button>
- <label class="sort outline small">${icon('arrow-down-up')}${order}${icon('chevron-down')}<select aria-label="Sort jobs" id="sort">${options(page==='apps'?['Recent activity','Newest','Company']:['Recommended','Newest','Company'],order)}</select></label>`
+ <label class="sort outline small">${icon('arrow-down-up')}${order}${icon('chevron-down')}<select aria-label="Sort jobs" id="sort">${options(page==='apps'?['Recent activity','Newest','Company']:['Recommended','Highest match','Newest','Company'],order)}</select></label>`
  $('#sort').onchange=e=>{order=e.target.value;selected='';render()}
  const insights=$('#insights'),x=S.last
  insights.hidden=page!=='find'||!x.expanded
  if(!insights.hidden){
   const terms=x.expanded.slice(1),lost=x.rejected?.unknown||0
-  const portals=x.report.filter(r=>x.portals.includes(r[0])&&r[4]).length
+  const summary=x.summary
+  const portals=x.report.filter(r=>(x.portals||[]).includes(r[0])&&r[4]).length
   const label=terms.length?'Also matching '+terms.slice(0,4).join(', ')+(terms.length>4?' +'+(terms.length-4):''):'Matching titles and descriptions'
-  insights.innerHTML='<div class="explain">'+icon('search')+'<span>'+esc(label)+'</span>'+(x.portals.length?'<b>'+portals+' of '+x.portals.length+' Indian portals</b>':'')+'<button class="subtle" data-action="settings">Search report '+icon('chevron-right')+'</button></div>'+
+  insights.innerHTML='<div class="explain">'+icon('search')+'<span>'+esc(label)+'</span>'+(summary?'<b>'+summary.succeeded+' live successes / '+summary.attempted+' attempts · '+summary.cached+' cached</b>':x.portals?.length?'<b>'+portals+' of '+x.portals.length+' Indian portals</b>':'')+'<button class="subtle" data-nav="sources">Search report '+icon('chevron-right')+'</button></div>'+
    (x.localCount||x.unreadable?'<div class="explain"><span>'+x.localCount+' imported listings checked'+(x.unreadable?' · '+x.unreadable+' unreadable alert files':'')+'</span></div>':'')+
+   searchEvidence(x)+dashboard(x)+
    (lost?'<div class="explain missing"><span>'+lost+' related jobs excluded for missing pay or experience.</span><button class="subtle" data-action="relax">Include and search again</button></div>':'')
  }
  renderBatch()
@@ -116,13 +160,14 @@ function render(){
  }
  $('#list').innerHTML=shown.slice(0,limit).map(card).join('')+(limit<shown.length?'<button class="outline" data-action="more">Show more jobs</button>':'')+(page==='find'?'<button class="subtle" data-action="portals">Search more job portals '+icon('external-link')+'</button>':'')
  $('#detail').hidden=false
- detail()
+ detail().catch(e=>toast(e.message))
 }
 function renderBatch(){
  $('#batch').hidden=!picking
- const all=shown.filter(eligible)
- $('#batch').innerHTML=`<label class="check"><input type="checkbox" id="all" ${all.length&&chosen.size===all.length?'checked':''}>Select all (${all.length})</label><span class="muted">${chosen.size} selected</span>
- <button class="primary push small" data-action="bulk" ${chosen.size?'':'disabled'}>${icon('sparkles')}Fill &amp; apply</button>`
+ if(!picking)return
+ const available=shown.filter(canPick),all=available.slice(0,100)
+ $('#batch').innerHTML=`<label class="check"><input type="checkbox" id="all" ${all.length&&chosen.size===all.length&&all.every(j=>chosen.has(j.id))?'checked':''}>Select supported (${all.length})</label><span class="muted">${chosen.size} selected</span>
+ <button class="primary push small" data-action="bulk" ${chosen.size?'':'disabled'}>${icon('sparkles')}Quick apply</button>`
  $('#all').onchange=e=>{chosen=new Set(e.target.checked?all.map(j=>j.id):[]);render()}
 }
 function prose(text){
@@ -141,22 +186,25 @@ async function detail(){
  const j=shown.find(j=>j.id===selected)
  if(!j)return
  const a=S.apps[j.id],d=$('#detail')
+ const linkedIn=j.source==='LinkedIn'&&safeHref(j.url)&&/(^|\.)linkedin\.com$/i.test(new URL(j.url).hostname)
  let y=d.dataset.id===j.id?d.scrollTop:0
  d.dataset.id=j.id
  d.innerHTML=`<button class="mobile" data-action="back">${icon('arrow-left')}Back to jobs</button>${heading(j,true)}${chips(j,true)}
  <div class="actions">
- ${eligible(j)&&j.apply?'<button class="primary" data-action="apply">'+icon('sparkles')+'Fill &amp; apply</button>':!a&&!j.apply?'<button class="primary" data-action="track">Track manually</button>':!eligible(j)&&page!=='apps'?'<button class="primary" data-nav="apps">View applications</button>':''}
- <a class="outline" href="${esc(j.url)}" rel="noopener noreferrer" target="_blank">View original ${icon('external-link')}</a></div>
- ${!j.apply?'<p class="note">Apply manually through the original listing.</p>':''}
+ ${eligible(j)&&j.apply?'<button class="primary" data-action="apply">'+icon('sparkles')+'Quick apply</button>':!a&&!j.apply?'<button class="primary" data-action="track">Track manually</button>':!eligible(j)&&page!=='apps'?'<button class="primary" data-nav="apps">View applications</button>':''}
+ <a class="outline" href="${esc(safeHref(j.url))}" rel="noopener noreferrer" target="_blank">${linkedIn?'Apply on LinkedIn':'View original'} ${icon('external-link')}</a></div>
+ ${!j.apply?'<p class="note">'+(linkedIn?'Use Easy Apply on LinkedIn if available, then update Applications.':'Apply manually through the original listing.')+'</p>':''}
  ${a?'<div class="note">'+status(a)+' &nbsp; '+esc(a.note)+(page==='apps'&&!['Queued','Filling','Submitting'].includes(a.status)?'<select class="input" aria-label="Update status" id="mark">'+options(['Update status','Applied','Interview','Rejected','Review','Failed'], 'Update status')+'</select>':'')+'</div>':''}
  ${why(j)}
+ <button class="outline small compare-resume" data-action="compareResume">${icon('file-text')}Check resume against this job</button>
+ ${resumeEvidence(j,true)}${jobEvidence(j)}
  ${j.score&&oldListing(j)?'<div class="note old">Posted over six months ago. Check the original listing to confirm this job is still open.</div>':''}
- <div class="section-title"><h3>${['skills','snippet'].includes(j.summary)?'Listing summary':'Job description'}</h3><a class="push subtle" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.source)}${icon('arrow-up-right')}</a></div><div class="copy"></div>`
+ <div class="section-title"><h3>${['skills','snippet'].includes(j.summary)?'Listing summary':'Job description'}</h3><a class="push subtle" href="${esc(safeHref(j.attribution_url||j.url))}" target="_blank" rel="noopener noreferrer">${esc(j.source==="Adzuna"?"Jobs by Adzuna":j.source)}${icon('arrow-up-right')}</a></div><div class="copy"></div>`
  if($('#mark'))$('#mark').onchange=async e=>{if(e.target.selectedIndex){S.apps=await api('mark/'+j.id+'/'+e.target.value,{});render()}}
  const text=desc[j.id]??=(await api('jobs/'+j.id)).body
- if(selected!==j.id)return
+ if(selected!==j.id||!$('.copy'))return
  $('.copy').innerHTML=prose(text||'See original listing for the job description.')
- if(page==='find'&&j.score===2&&j.why){
+ if(page==='find'&&j.score===2&&j.why?.includes(' · ')){
   const needle=j.why.split(' · ')[1].toLowerCase()
   const walk=document.createTreeWalker($('.copy'),NodeFilter.SHOW_TEXT)
   while(walk.nextNode()){
@@ -178,17 +226,37 @@ $('#search').onsubmit=async e=>{
  if(searching)return
  Q.role=$('#role').value.trim();Q.location=$('#location').value.trim()
  if(!Q.role)return toast('Enter a role to search.')
+ if(Q.resume_only&&(!Q.resume_version||Q.resume_version!==S.resumeInfo?.version))return matchResume()
  searching=true
- const b=$('#find');b.disabled=true;b.textContent='Searching…'
- const interval=setInterval(async()=>{try{const r=await api('progress');if(r.running)b.textContent=r.done+' / '+r.total}catch{}},900)
+ let polling=false,finished=false
+ $('#matchResume').disabled=$('#clearResume').disabled=$('#quickSearch').disabled=true
+ const cached=e.submitter?.id==='quickSearch'
+ const b=$('#find');b.disabled=true;b.textContent=cached?'Checking cache…':'Searching…'
+ const part=$('#partial-results')
+ part.hidden=false
+ part.textContent=cached?'Checking local listings and imports…':'Checking job boards. Matches will appear here as they arrive.'
+ delete Q.cached_only
+ const interval=setInterval(async()=>{
+  if(polling||finished)return
+  polling=true
+  try{
+   const r=await api('progress')
+   if(finished||!r.running)return
+   if(r.total)b.textContent=r.done+' / '+r.total
+   const matches=r.items?.map(j=>'<div>'+external(j.url,j.role+' · '+j.company)+
+     '<small>'+esc([j.location,postedLabel(j)].filter(Boolean).join(' · '))+'</small></div>').join('')
+   part.innerHTML='<b>'+r.done+' of '+r.total+' sources checked</b>'+
+    (matches?'<span>Early matches · Open original posting</span><div class="early-results">'+matches+'</div>':'<span>Waiting for matching listings…</span>')
+  }catch{}finally{polling=false}
+ },450)
  try{
-  S.last=await api('search',Q)
+  S.last=await api('search',{...Q,cached_only:cached})
   for(const id of Object.keys(desc))delete desc[id]
-  go('find')
-  const n=S.last.report.filter(r=>r[4]).length
-  toast(S.last.jobs.length+' matches from '+n+' of '+S.last.report.length+' sources')
+  if(page==='find')go('find')
+  const review=S.last.summary
+  toast(S.last.jobs.length+' matches · '+(cached?'Local search · ':review.succeeded+' live sources · ')+review.cached+' cached sources')
  }catch(err){toast(err.message)}
- finally{clearInterval(interval);b.disabled=false;b.textContent='Search jobs';searching=false}
+ finally{finished=true;$('#matchResume').disabled=$('#clearResume').disabled=$('#quickSearch').disabled=false;clearInterval(interval);b.disabled=false;b.textContent='Search jobs';searching=false;$('#partial-results').hidden=true}
 }
 function options(arr,value){return arr.map(t=>'<option '+(t===value?'selected':'')+'>'+esc(t)+'</option>').join('')}
 function modal(title,body,save,handler){
@@ -197,11 +265,11 @@ function modal(title,body,save,handler){
  D.scrollTop=0
  $('#edit').onsubmit=async e=>{
  e.preventDefault()
- if(!handler)return
+ if(!handler||e.target.querySelector('[type=submit]')?.disabled)return
  const submit=e.target.querySelector('[type=submit]')
  submit.disabled=true
  try{await handler(Object.fromEntries(new FormData(e.target)))}
- catch(e){$('#error').textContent=e.message;$('#error').className='note'}finally{submit.disabled=false}
+ catch(e){if(D.open&&submit.isConnected){$('#error').textContent=e.message;$('#error').className='note'}else toast(e.message)}finally{submit.disabled=false}
  }
 }
 function field(k,name,value='',attrs=''){return `<label class="field">${name}<input name="${k}" ${attrs} value="${esc(value)}"></label>`}
@@ -209,7 +277,7 @@ const check=(name,text,on)=>`<label class="check note"><input type="checkbox" na
 function criteria(k){
  const years=k==='years'
  modal(years?'Experience':'Minimum annual salary',(years?field('years','Your experience in years',Q.years,'type="number" min="0" step="0.5" max="70" placeholder="Any experience"')+'<p>We check whether your experience fits the years stated in the posting.</p>':
- '<div class="grid"><label class="field">Currency<select name="currency">'+options(['INR','USD','EUR','GBP'],Q.currency)+'</select></label>'+field('salary','Amount',Q.salary?Q.salary/(Q.currency==='INR'?100000:1):'','type="number" step="0.01" min="0" placeholder="Any salary"')+'</div><p>For ₹4.5 LPA enter 4.5 or 450000. INR amounts from 10,000 are treated as annual rupees. Use full yearly amounts for other currencies. The top of the posted range must meet your minimum.</p>')+
+ '<div class="grid"><label class="field">Currency<select name="currency">'+options([...new Set([...currencies,Q.currency])],Q.currency)+'</select></label>'+field('salary','Amount',Q.salary?Q.salary/(Q.currency==='INR'?100000:1):'','type="number" step="0.01" min="0" placeholder="Any salary"')+'</div><p>For ₹4.5 LPA enter 4.5 or 450000. INR amounts from 10,000 are treated as annual rupees. Use full yearly amounts for other currencies. The top of the posted range must meet your minimum.</p>')+
  check('unknown','Include jobs with missing experience or pay when filtering',Q.unknown)+'<button type="button" class="subtle" data-action="clear-'+k+'">Clear this criterion</button>','Set preference',v=>{
  Q.unknown=!!v.unknown
  if(years)Q.years=v.years===''?null:+v.years
@@ -219,11 +287,17 @@ function criteria(k){
 }
 function filtersDialog(){
  const list=[...new Set(jobs().map(j=>j.source))]
- modal('Filter results',field('company','Company',filters.company,'placeholder="Company name"')+
+ const market=Object.fromEntries([['unknown','Unknown location'],...S.countries.map(c=>[c.code,c.name])])
+ const modes=Object.fromEntries([...new Set(jobs().map(j=>j.mode).filter(Boolean))].map(x=>[x,x]))
+ modal('Filter results',field('role','Role contains',filters.role)+field('city','City or location contains',filters.city)+
+ selectField('country','Country',market,filters.country)+selectField('mode','Work mode',modes,filters.mode)+
+ '<div class="grid">'+eligibilityField('sponsorship','Sponsorship',filters.sponsorship)+eligibilityField('relocation','Relocation',filters.relocation)+
+ eligibilityField('remote_india','Remote from India',filters.remote_india)+eligibilityField('remote_worldwide','Remote worldwide',filters.remote_worldwide)+'</div>'+
+ field('score','Minimum profile match',filters.score,'type="number" min="0" max="100"')+field('company','Company',filters.company,'placeholder="Company name"')+
  '<label class="field">Source<select name="source"><option value="">All sources</option>'+options(list,filters.source)+'</select></label>'+
- '<label class="field">Posted within<select name="since"><option value="">Any time</option>'+[1,3,7,14,30].map(d=>'<option value="'+d+'" '+(filters.since==d?'selected':'')+'>'+d+' days</option>').join('')+'</select></label>'+
+ '<label class="field">Posted within<select name="since"><option value="">Any time</option>'+[1,3,7,14,30].map(d=>'<option value="'+d+'" '+(filters.since==d?'selected':'')+'>'+d+(d===1?' day (24 hours)':' days')+'</option>').join('')+'</select></label>'+
  (page==='apps'?'<label class="field">Application status<select name="status"><option value="">All statuses</option>'+options([...new Set(Object.values(S.apps).map(a=>a.status))],filters.status)+'</select></label>':'')+
- check('remote','Remote jobs only',filters.remote)+check('auto','Local autofill supported',filters.auto)+'<button class="subtle" type="button" data-action="reset">Reset filters</button>','Apply filters',v=>{filters=v;chosen.clear();selected='';D.close();render()})
+ '<p class="muted">Posted within uses the original posting date. Listings with only an update date or no date are excluded.</p>'+check('remote','Remote jobs only',filters.remote)+check('auto','Quick apply supported',filters.auto)+'<button class="subtle" type="button" data-action="reset">Reset filters</button>','Apply filters',v=>{filters=v;chosen.clear();selected='';D.close();render()})
 }
 function profile(){
  const p=S.profile
@@ -234,27 +308,50 @@ function profile(){
  '<label class="field">Career notes for Codex (optional)<textarea name="notes" rows="4" maxlength="5000" placeholder="Skills, projects, results and what you want in your next role">'+esc(p.notes)+'</textarea></label><p class="muted">Codex uses only these notes for your background. Keep contact details and sensitive information out. Sharing is off until you enable it for a batch.</p>'+
  '<label class="field">Saved answers (optional)<textarea rows="3" name="answers" placeholder="What is your notice period? = 30 days">'+esc(p.answers)+'</textarea></label><p class="muted">Use one exact question = answer per line. Only include answers you want shared with every selected employer.</p>',
  pending.length?'Save & continue':'Save profile',async v=>{
- const form=new FormData();if(v.resume?.size)form.append('resume',v.resume);delete v.resume
- form.append('fields',JSON.stringify(v));S.profile=await api('profile',form);avatar()
- if(pending.length)confirmBatch();else{D.close();toast('Profile saved locally')}
+ const form=new FormData()
+ if(v.resume?.name&&!v.resume.size)throw Error('Choose a nonempty resume.')
+ if(v.resume?.size)form.append('resume',v.resume)
+ delete v.resume
+ v.revision=p.revision||''
+ form.append('fields',JSON.stringify(v))
+ const {resumeInfo,...saved}=await api('profile',form)
+ S.profile=saved;S.resumeInfo=resumeInfo;avatar();labelQuery()
+ if(form.has('resume')&&page==='find')render()
+ if(pending.length)await confirmBatch()
+ else if(form.has('resume')){
+  modal('Profile saved','<div class="note resume-file">'+esc(saved.file)+'</div>'+
+   (resumeInfo.message?'<p>'+esc(resumeInfo.message)+'</p>':'<p>Jobpilot detected '+resumeInfo.skills.length+' skills. Review the keywords to use this resume for searches and resume-based alerts.</p>'+
+   '<button type="button" class="primary" data-action="matchResume">Match resume</button>')+
+   '<button type="button" class="subtle" data-action="close">Done</button>')
+ }else{D.close();toast('Profile saved locally')}
  })
 }
-function confirmBatch(){
- if(!S.profile.file)return profile()
- const targets=shown.filter(j=>pending.includes(j.id)),n=targets.filter(j=>j.apply).length
- modal('Fill & apply','<p>Your agent will open supported forms in a separate browser window, fill your saved details and upload <b>'+esc(S.profile.file)+'</b>. The employer may receive this data immediately.</p>'+
- '<details open><summary>'+n+' supported · '+(pending.length-n)+' manual</summary><div class="targets">'+targets.map(j=>'<div class="history">'+esc(j.company)+' · '+esc(j.role)+(j.apply?'':' (manual)')+'</div>').join('')+'</div></details>'+
- '<p class="muted">Close each tab after review. The agent waits when six tabs are open. Unresolved questions and verification steps need your attention.</p>'+
- (n?check('codex','Use Codex for open-ended questions',false)+
- '<div id="sharing" hidden><p class="muted">This sends career notes, job details and relevant questions to OpenAI. Each form can use one Codex request from your ChatGPT plan. Forms with drafts always pause for review.</p>'+
- (S.profile.notes?'<details><summary>Preview career notes</summary><p class="note">'+esc(S.profile.notes)+'</p></details>':'<button type="button" class="outline" data-action="editprofile">Add career notes</button>')+'</div>':'')+
- check('submit','Also submit completed forms automatically for these jobs. Leave unchecked to review every form first.',false)+
- '<button class="subtle" type="button" data-action="editprofile">Review profile and resume</button>','Start filling',async v=>{
- S.apps=await api('apply',{keys:pending,submit:!!v.submit,codex:!!v.codex});S.running=true;pending=[];D.close();go('apps');watch()
- })
- if(n)$('input[name=codex]').onchange=e=>$('#sharing').hidden=!e.target.checked
- $('input[name=submit]').onchange=e=>$('#edit button[type=submit]').textContent=e.target.checked?'Fill & submit':'Start filling'
+async function confirmBatch(){
+ if(S.running)throw Error('A batch is already running. Check Applications.')
+ if(!['first','last','email','phone','file'].every(k=>S.profile[k]))return profile()
+ const keys=[...pending]
+ const preview=await api('apply/preview',{keys})
+ if(preview.revision!==(S.profile.revision||''))throw Error('Your saved profile changed. Reload the page before applying.')
+   if(!keys.length||pending.join()!==keys.join())return
+ modal('Quick apply',
+  '<p>Jobpilot will open these forms in Edge, fill your saved details and attach <b class="resume-file">'+esc(preview.file)+'</b>. An employer may receive your information as soon as its form is filled.</p>'+
+  '<details open><summary>'+keys.length+' selected '+(keys.length===1?'job':'jobs')+'</summary><div class="targets">'+preview.targets.map(j=>
+  '<div class="history">'+external(j.apply,j.company+' · '+j.role)+'<small>'+esc(j.location)+' · '+esc(new URL(j.apply).hostname)+'</small></div>').join('')+'</div></details>'+
+  '<button class="subtle" type="button" data-action="editprofile">Review profile and resume</button>'+
+  (preview.canSubmit?check('submit','Auto-apply · Submit complete forms automatically for these jobs only',false):
+   '<p class="note">Search again to refresh these listings before using auto-apply.</p>')+
+  '<p class="muted">By default, you submit each form. Verification, sensitive questions, missing answers and drafted text always need your review. Close reviewed tabs to continue after six open tabs.</p>'+
+  check('codex','Use Codex to draft open-ended answers',false)+
+  '<div id="sharing" hidden><p class="muted">Sends your career notes, job details and relevant questions to OpenAI using your ChatGPT allowance. Review all drafts in Edge.</p>'+
+  (S.profile.notes?'<details><summary>Preview career notes</summary><p class="note">'+esc(S.profile.notes)+'</p></details>':'<button type="button" class="outline" data-action="editprofile">Add career notes</button>')+'</div>',
+  'Fill for review',async v=>{
+   S.apps=await api('apply',{keys,review:preview.review,submit:!!v.submit,codex:!!v.codex})
+   S.running=true;pending=[];D.close();go('apps');watch()
+  })
+ $('input[name=codex]').onchange=e=>$('#sharing').hidden=!e.target.checked
+ if(preview.canSubmit)$('input[name=submit]').onchange=e=>$('#edit button[type=submit]').textContent=e.target.checked?'Start auto-apply':'Fill for review'
 }
+
 function watch(){
  clearInterval(poll)
  poll=setInterval(async()=>{
@@ -267,15 +364,14 @@ function watch(){
  },1500)
 }
 function settings(){
- const r=S.last.report
- const x=S.last,f=x.rejected
- modal('Search report',(f?'<p>'+r.reduce((sum,row)=>sum+row[3],0)+' listings checked · '+x.jobs.length+' matches</p><div class="note"><b>Keywords and related titles</b><br>'+esc(x.expanded.join(' · '))+'</div><p class="muted">Excluded by location '+f.location+' · Other roles '+f.role+' · Experience '+f.experience+' · Pay '+f.salary+' · Missing details '+f.unknown+' · Duplicate links '+f.duplicate+'</p>':'')+
- '<p>'+S.boardCount+' feeds, plus custom boards and up to eight Indian portals. Indeed India, Naukri and Job Hai use public listing summaries when available. LinkedIn uses local imports only. Imported jobs are counted separately from live sources.</p>'+
- '<button type="button" class="outline" data-action="portals">'+icon('external-link')+'Search other portals</button> <button type="button" class="subtle" data-action="imports">Import jobs</button>'+
- '<label class="field">Additional employer boards<textarea name="boards" rows="3" placeholder="gh:company&#10;ash:company&#10;lever:company">'+esc(S.boards.join('\n'))+'</textarea></label><p class="muted">Enter one board per line. Use gh, ash or lever followed by a colon and the company slug in its Greenhouse, Ashby or Lever URL.</p>'+
- '<h3>'+(S.last.sample?'Starter results':'Last search')+'</h3><p class="muted">'+new Date(S.last.stamp*1000).toLocaleString()+(S.last.sample?' · Cached public listings from an example search. Search again to verify availability.':' · Matches before cross-site deduplication / jobs checked')+'</p>'+
- r.map(([name,state,hits,count,time])=>'<div class="history" title="'+(time?new Date(time*1000).toLocaleString():'')+'"><span>'+esc(name)+'</span><span>'+esc(state)+' &nbsp; '+hits+' / '+count+'</span></div>').join(''),'Save sources',async v=>{
- S.boards=await api('boards',v.boards.split('\n'));D.close();toast('Sources saved. Run a search to include them.')
+ modal('Search settings','<div class="actions"><button type="button" class="outline" data-action="addSource">Add a source</button>'+
+ '<button type="button" class="outline" data-action="searchProfile">Search profile</button></div>'+
+ '<label class="field">Additional employer boards<textarea name="boards" rows="4" placeholder="gh:company&#10;ash:company&#10;lever:company&#10;sr:company">'+esc(S.boards.join('\n'))+'</textarea></label>'+
+ '<p>Use one board identifier per line. Visit Sources to see coverage and manage enabled sources.</p>'+
+ check('exchangeRates','Show dated INR estimates for foreign pay using Frankfurter rates',S.exchangeRates),
+ 'Save settings',async v=>{
+ S.boards=await api('boards',v.boards.split('\n'));S.exchangeRates=await api('exchange-rates',{enabled:!!v.exchangeRates})
+ D.close();toast('Search settings saved');if(page==='sources')await showSources()
  })
 }
 function portalTerms(){
@@ -286,12 +382,16 @@ function portalTerms(){
  return [...new Map(terms.map(x=>[x.toLowerCase(),x])).values()]
 }
 function directLinks(term){
- const city=$('#location').value.trim(),r=encodeURIComponent(term),l=encodeURIComponent(city)
+ const location=$('#location').value.trim()
+ const city=location||(Q.scope==='india'||Q.scope==='remote_india'?'India':'')
+ const r=encodeURIComponent(term),l=encodeURIComponent(city)
+ const indiaFirst=['india','remote_india'].includes(Q.scope)||/india|chennai|bangalore|bengaluru|mumbai|pune|hyderabad|delhi/i.test(city)
+ const indeed=indiaFirst?'https://in.indeed.com/jobs':'https://www.indeed.com/jobs'
  const slug=v=>v.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')
  const citySlug=slug(city.split(',')[0])
  return {
-  'Indeed India':'https://in.indeed.com/jobs?q='+r+'&l='+l,
-  Naukri:'https://www.naukri.com/'+slug(term)+'-jobs'+(citySlug?'-in-'+citySlug:''),
+  [indiaFirst?'Indeed India':'Indeed']:indeed+'?q='+r+'&l='+l,
+  ...(Q.scope!=='international'?{Naukri:'https://www.naukri.com/'+slug(term)+'-jobs'+(citySlug&&citySlug!=='india'?'-in-'+citySlug:'')}:{}),
   LinkedIn:'https://www.linkedin.com/jobs/search/?keywords='+r+'&location='+l,
   'Google Jobs':'https://www.google.com/search?q='+r+'%20jobs%20'+l+'&udm=8'
  }
@@ -313,12 +413,11 @@ function portals(){
  modal('Search job portals','<label class="field">Keyword for '+esc(city||'all locations')+'<select id="keyword">'+options(terms,terms[0])+'</select></label>'+
  '<div class="portalGrid" id="direct"></div><p>LinkedIn requires a browser search. Bring results back using linked job cards or a saved alert.</p>'+
  '<button type="button" class="primary" data-action="imports">'+icon('inbox')+'Import jobs</button>'+
- '<h3 class="extraTitle">More portals via Google</h3><div class="portalGrid" id="extra"></div>')
+ '<div class="portalGrid" id="extra"></div>')
  const update=()=>{
   const term=$('#keyword').value
   $('#direct').innerHTML=Object.entries(directLinks(term)).map(portalAnchor).join('')
-  const hosts={Wellfound:'wellfound.com',Foundit:'foundit.in',Instahyre:'instahyre.com',Glassdoor:'glassdoor.co.in',Workday:'myworkdayjobs.com',Hirist:'hirist.tech',Cutshort:'cutshort.io',Shine:'shine.com',Apna:'apna.co',Internshala:'internshala.com','Job Hai':'jobhai.com',TimesJobs:'timesjobs.com',WorkIndia:'workindia.in',Freshersworld:'freshersworld.com',IIMJobs:'iimjobs.com',PlacementIndia:'placementindia.com'}
-  $('#extra').innerHTML=Object.entries(hosts).map(([name,host])=>portalAnchor([name,'https://www.google.com/search?q='+encodeURIComponent('site:'+host+' '+term+' jobs '+city)])).join('')
+  $('#extra').innerHTML='<button data-nav="sources" type="button" class="outline">Browse the source directory</button>'
  }
  $('#keyword').onchange=update
  update()
@@ -358,27 +457,33 @@ async function clearImports(){
  S.importCount=0;portalBar();$('#importTotal').textContent='Imports cleared. Search again to refresh matches.'
 }
 async function checkConnection(test=false){
- const output=$('#connection'),btn=$('#sample')
- if(!output)return
- output.textContent=test?'Waiting for a sample answer…':'Checking your local CLI…'
- btn.disabled=true
+ const output=$('#connection'),btn=$('#sample'),check=$('#detectCodex')
+ if(!output||check.disabled)return
+ output.textContent=test?'Waiting for a sample answer…':'Checking the local installation and sign-in…'
+ btn.disabled=check.disabled=true
  try{
   const result=test?await api('codex/test',{}):await api('codex')
   output.textContent=result.message
-  btn.disabled=!result.ready&&!test
+  btn.disabled=!result.ready
  }catch(e){output.textContent=e.message}
+ finally{check.disabled=false}
 }
 function agentDialog(){
- modal('Application agent',
- '<div class="note">'+icon('cpu')+' &nbsp; Offline autofill is available</div>'+
- '<p>The local model fills your profile and exact saved answers. It works without a subscription.</p>'+
- '<h3>Codex CLI</h3><div class="note" id="connection" role="status">Checking your local CLI…</div>'+
- '<div class="flex"><button type="button" class="outline small" data-action="recheck">Check again</button><button id="sample" class="outline small push" type="button" data-action="sample">Test Codex</button></div>'+
- '<p class="muted">The test sends one fictional question to OpenAI using your Codex allowance. Jobpilot does not use API keys. Check your plan and disable paid overages before use.</p>'+
- '<p>Add career notes to your profile, then enable Codex in Fill &amp; apply. Review drafted answers in Edge before submitting.</p><button type="button" class="primary" data-action="profile">Profile & resume</button>')
- checkConnection()
+ modal('Application settings',
+ '<div class="note">'+icon('cpu')+' &nbsp; Local autofill is available</div>'+
+ '<p>Search, resume tools and autofill work without an AI subscription. New jobs and employer forms need internet access. Jobpilot fills profile fields and saved answers locally.</p>'+
+ '<button type="button" class="primary" data-action="profile">Profile &amp; resume</button>'+
+ '<details class="codex-details"><summary>Optional Codex drafting</summary>'+
+ '<p>Off by default. If you enable it in Quick apply, OpenAI receives your career notes, relevant questions and job details. Drafts always need your review.</p>'+
+ '<div class="note" id="connection" role="status">Check your local Codex installation only if you want drafting help.</div>'+
+ '<div class="flex"><button id="detectCodex" type="button" class="outline small" data-action="recheck">Check installation</button><button id="sample" class="outline small push" type="button" disabled data-action="sample">Test Codex</button></div>'+
+ '<p class="muted">Test Codex sends one fictional question to OpenAI and may use your account allowance.</p></details>')
 }
+
 const actions={
+ compareResume,matchResume,clearResume,countryDialog,addSource,exportSources,searchProfile,savedSearches,
+ profileRoles:()=>{$('#role').value=S.searchProfile.roles.join(', ');D.close();go('find')},
+ saveSearch:()=>editSaved(),editSearch:b=>editSaved(b.dataset.id),loadSearch:b=>loadSearch(b.dataset.id),
  relax:()=>{Q.unknown=true;$('#search').requestSubmit()},
  close:()=>D.close(),agent:agentDialog,recheck:()=>checkConnection(),sample:()=>checkConnection(true),
  profile:()=>{pending=[];profile()},editprofile:profile,settings,portals,imports,clearImports,
@@ -387,25 +492,29 @@ const actions={
  filters:filtersDialog,reset:()=>{filters={};chosen.clear();D.close();render()},discover:()=>go('find'),
  pick:()=>{picking=!picking;chosen.clear();render()},
  track:async()=>{S.apps=await api('mark/'+selected+'/Review',{});go('apps')},
- bulk:()=>{pending=[...chosen];confirmBatch()},apply:()=>{pending=[selected];confirmBatch()},
+ bulk:()=>{pending=[...chosen];return confirmBatch()},apply:()=>{pending=[selected];return confirmBatch()},
  back:()=>{document.body.classList.remove('focused');$('.card.selected')?.scrollIntoView({block:'center'})},
  stop:async()=>{await api('stop',{});toast('Stopping the batch. Check any open forms.')},
  more:()=>{limit+=40;render()}
 }
 document.addEventListener('click',async e=>{
  try{
+ if(e.target.closest('a'))return
  const b=e.target.closest('[data-nav],[data-action],[data-save],[data-pick],[data-job]')
  if(!b)return
  const {nav,action,save,pick,job}=b.dataset
- if(nav)return go(nav)
- if(action)return await actions[action]()
+ if(nav){if(D.open)D.close();return go(nav)}
+ if(action)return await actions[action]?.(b)
  if(save){
   const j=shown.find(i=>i.id===save),yes=await api('save/'+save,{})
   S.saved=S.saved.filter(i=>i.id!==save)
   if(yes)S.saved.push(j)
   toast(yes?'Job saved':'Removed from saved jobs');render();return
  }
- if(pick){b.checked?chosen.add(pick):chosen.delete(pick);renderBatch();return}
+ if(pick){
+  if(b.checked&&chosen.size>=100){b.checked=false;return toast('Choose up to 100 jobs per batch.')}
+  b.checked?chosen.add(pick):chosen.delete(pick);renderBatch();return
+ }
  if(job){
   selected=job;$$('.card').forEach(c=>c.classList.toggle('selected',c.dataset.job===job))
   if(mobile()){document.body.classList.add('focused');window.scrollTo(0,0)}

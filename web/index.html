@@ -6,12 +6,16 @@
 <title>Jobpilot · Find jobs</title>
 <link rel="icon" href="/web/mark.svg">
 <link rel="stylesheet" href="/web/style.css">
+<link rel="stylesheet" href="/web/studio.css">
+<script defer src="/web/global.js"></script>
+<script defer src="/web/resume.js"></script>
+<script defer src="/web/studio.js"></script>
 <script defer src="/web/app.js"></script>
 </head>
 <body>
 <header><div class="wrap top">
 <button class="logo" data-nav="find"><img src="/web/mark.svg" width="35" height="35" alt="">Jobpilot</button>
-<nav><button data-nav="find"><i data-icon="compass"></i>Discover</button><button data-nav="saved"><i data-icon="bookmark"></i>Saved</button><button data-nav="apps"><i data-icon="briefcase-business"></i>Applications</button></nav>
+<nav><button data-nav="find"><i data-icon="compass"></i>Discover</button><button data-nav="saved"><i data-icon="bookmark"></i>Saved</button><button data-nav="resume"><i data-icon="file-text"></i>Resume</button><button data-nav="apps"><i data-icon="briefcase-business"></i>Applications</button><button data-nav="sources"><i data-icon="layers-3"></i>Sources</button></nav>
 <div class="tools"><button class="online" data-action="agent" aria-label="Agent settings"><span></span>Agent settings</button>
 <button class="iconbtn" data-action="settings" aria-label="Sources and settings" title="Sources and settings"><i data-icon="settings"></i></button>
 <button id="avatar" aria-label="Your profile and resume" title="Profile and resume" data-action="profile"><i data-icon="user-round"></i></button></div>
@@ -22,13 +26,25 @@
 <p>Search Indian and global job boards. Separate roles with commas.</p>
 <form id="search">
 <label><i data-icon="search"></i><input id="role" aria-label="Job role" placeholder="Job titles or keywords" maxlength="500" required></label>
-<label><i data-icon="map-pin"></i><input id="location" aria-label="Location" placeholder="Any location" maxlength="100"></label>
+<label><i data-icon="map-pin"></i><input id="location" list="locations" aria-label="City, country or region" placeholder="City, country or region" maxlength="100"></label>
 <button type="button" data-action="years"><i data-icon="briefcase"></i><span id="expLabel">Experience</span><i data-icon="chevron-down"></i></button>
 <button type="button" data-action="salary"><i data-icon="wallet"></i><span id="payLabel">Salary</span><i data-icon="chevron-down"></i></button>
 <button class="primary" id="find" type="submit">Search jobs</button>
 </form>
+<datalist id="locations"></datalist>
+<div class="search-tools">
+<button type="submit" form="search" class="outline small" id="quickSearch" title="Use locally cached job feeds and imports. No requests to job boards."><i data-icon="clock-3"></i>Search cached jobs</button>
+<button class="outline small" type="button" data-action="matchResume" id="matchResume"><i data-icon="file-text"></i><span>Match resume</span></button>
+<button type="button" class="subtle" data-action="clearResume" id="clearResume" hidden>Turn off resume filter</button>
+<button class="outline small" type="button" data-action="countryDialog"><i data-icon="map-pin"></i><span id="scopeLabel">Worldwide, including India</span><i data-icon="chevron-down"></i></button>
+<button class="outline small" type="button" data-action="savedSearches"><i data-icon="bookmark"></i>Saved searches &amp; alerts</button>
+<button class="outline small" type="button" data-action="searchProfile"><i data-icon="user-round"></i>Search profile</button>
+</div>
+<div id="partial-results" role="status" hidden></div>
 </section>
 <section id="portals" aria-label="Portal searches"></section>
+<section id="source-view" hidden></section>
+<section id="resume-view" hidden></section>
 <section id="toolbar"></section>
 <div id="insights" hidden></div>
 <section id="batch" hidden></section>

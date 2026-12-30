@@ -1,5 +1,6 @@
 """Public job feeds. Only configured board identifiers are interpolated into URLs."""
 import datetime as dt
+from functools import lru_cache
 import hashlib
 import html
 import re
@@ -18,7 +19,7 @@ URLS = {
  'ash':'https://api.ashbyhq.com/posting-api/job-board/{}?includeCompensation=true',
  'remote':'https://remoteok.com/api',
  'remotive':'https://remotive.com/api/remote-jobs',
- 'jobicy':'https://jobicy.com/api/v2/remote-jobs?count=50',
+ 'jobicy':'https://jobicy.com/api/jobs',
  'arbeit':'https://www.arbeitnow.com/api/job-board-api'
 }
 def boards():
@@ -26,10 +27,12 @@ def boards():
 
 def clean(s):
     s=html.unescape(s or '')
-    s=re.sub(r'(?is)<(style|script)\b.*?</\1>', '',s)
-    s=re.sub(r'(?i)<(?:/?(?:h[1-6]|p|div|ul|ol)|br)\b[^>]*>', '\n',s)
-    s=re.sub(r'(?i)<li\b[^>]*>', '\n• ',s)
-    s=html.unescape(re.sub(r'<[^>]{1,3500}>','',s))
+    if '<' in s:
+        s=re.sub(r'(?is)<(style|script)\b.*?</\1>', '',s)
+        s=re.sub(r'(?i)<(?:/?(?:h[1-6]|p|div|ul|ol)|br)\b[^>]*>', '\n',s)
+        s=re.sub(r'(?i)<li\b[^>]*>', '\n• ',s)
+        s=re.sub(r'<[^>]{1,3500}>','',s)
+    s=html.unescape(s)
     return '\n'.join(' '.join(t.split()) for t in s.splitlines() if t.strip())[:24000]
 
 def timestamp(s):
@@ -38,16 +41,24 @@ def timestamp(s):
     except (ValueError,OverflowError):return 0
 
 def experience(text):
-    matches=re.findall(r'\b(\d{1,2})(?:\s*(?:-|–|to)\s*(\d{1,2}))?\s*\+?\s*(?:years?|yrs?)\b(?:\s+of)?\s+(?!(?:ago|service|history|operation|growth|business|success|old)\b)(?:[\w /,-]{0,50}?(?:experience|working|building|designing|developing|in\b|programming|coding))',text.lower())
-    return list(map(int,filter(None,matches[0]))) if matches else []
+    text=text.lower()
+    if 'year' not in text and 'yr' not in text:return []
+    match=re.search(r'\b(\d{1,2})(?:\s*(?:-|–|to)\s*(\d{1,2}))?\s*\+?\s*(?:years?|yrs?)\b(?:\s+of)?\s+(?!(?:ago|service|history|operation|growth|business|success|old)\b)(?:[\w /,-]{0,50}?(?:experience|working|building|designing|developing|in\b|programming|coding))',text)
+    return list(map(int,filter(None,match.groups()))) if match else []
 
-def money(s):
+def money(s, *, location=""):
     # Only annual amounts with explicit currency. Never convert USD into INR.
+    original=s
     s=s.replace(',','')
-    m=re.search(r'(?i)\b(?:₹|INR\s*)?\s*(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?)?\s*(?:[-–—]|to)\s*(?:₹|INR)?\s*(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?)\b',s)
-    if m:return ['INR',*[round(100000*float(x)) for x in m.groups()]]
-    m=re.search(r'(?i)\b(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?)\b',s)
-    if m:return ['INR',round(float(m[1])*100000)]
+    lower=s.lower()
+    lakhs = 'lpa' in lower or 'lakh' in lower
+    if not lakhs and not any(unit in lower for unit in ('₹','inr','usd','$','€','£')):return []
+    if location and in_india(location) and not re.search(r'₹|\b(?:INR|LPA)\b',original,re.I):return []
+    if lakhs:
+        m=re.search(r'(?i)\b(?:₹|INR\s*)?\s*(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?)?\s*(?:[-–—]|to)\s*(?:₹|INR)?\s*(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?)\b',s)
+        if m:return ['INR',*[round(100000*float(x)) for x in m.groups()]]
+        m=re.search(r'(?i)\b(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?)\b',s)
+        if m:return ['INR',round(float(m[1])*100000)]
     m=re.search(r'(?i)(₹|INR|USD|\$|€|£)\s*(\d{5,8}|\d{2,3}k)\s*(?:[-–—]|to)\s*(?:₹|INR|USD|\$|€|£)?\s*(\d{5,8}|\d{2,3}k)\b(?!\s*(?:/|per\s*)month)',s)
     if m:return [{'₹':'INR','$':'USD','€':'EUR','£':'GBP'}.get(m[1],m[1].upper()),*[int(x.lower().replace('k','000')) for x in m.groups()[1:]]]
     return []
@@ -96,7 +107,7 @@ def normalize(p,b,i):
         pay=i.get('salary','')
     else:
         if 'legal' in i:return
-        name,url,title,date,body,loc=i['company'],i['url'],i['position'],i['date'],i['description'],i['location'] or 'Worldwide'
+        name,url,title,date,body,loc=i['company'],i['url'],i['position'],i['date'],i['description'],i['location'] or ''
         mode='Remote'
         if i.get('salary_min') and i.get('salary_max'):pay=f"USD {i['salary_min']} – {i['salary_max']}"
     if not url.startswith('https://') or not title.strip():return
@@ -110,10 +121,11 @@ def normalize(p,b,i):
         m=re.search(r'\b(full[- ]time|part[- ]time|internship)\b',title,re.I)
         if m:kind=m[0].lower().replace(' ','-').capitalize()
     key=hashlib.sha256((p+b+str(i.get('id') or url)).encode()).hexdigest()[:18]
-    salary=money(pay or (text if re.search(r'₹|\b(?:INR|LPA)\b',text,re.I) or not in_india(loc or '') else ''))
+    salary=money(pay) if pay else money(text,location=loc)
     return dict(id=key,company=clean(name),role=clean(title),location=clean(loc),mode=(mode or '').capitalize(),
                 kind=kind,source=source,url=url,apply=apply,body=text,exp=experience(text),salary=salary,
-                pay=pay[:100],date=timestamp(date),brand=b)
+                pay=pay[:100],date=timestamp(date),brand=b,
+                date_kind='updated' if p=='gh' and not i.get('first_published') else 'posted')
 def parse(p,b,raw):
     rows=raw if isinstance(raw,list) else raw['data' if p=='arbeit' else 'jobs']
     out=[]
@@ -128,17 +140,34 @@ def parse(p,b,raw):
 def in_india(location):
     return bool(re.search(r'\b(india|ind|bengaluru|bangalore|chennai|pune|mumbai|noida|delhi|gurgaon|gurugram|hyderabad|kolkata|ahmedabad|karnataka|kerala|kochi|jaipur|telangana|maharashtra|tamil nadu|coimbatore|indore|chandigarh|surat|goa)\b',location,re.I))
 
-from functools import lru_cache
+WORD_ALIASES = {
+    "sde":"software engineer", "swe":"software engineer", "engineering":"engineer",
+    "engineers":"engineer", "developer":"engineer", "developers":"engineer",
+    "marketer":"marketing", "marketers":"marketing", "sr":"senior", "snr":"senior", "jr":"junior",
+}
+ALIAS_WORD = re.compile(r"\b(?:"+"|".join(WORD_ALIASES)+r")\b")
+ALIAS_EXPANSIONS = {word:value.split() for word,value in WORD_ALIASES.items()}
+COMPOUND = re.compile(r"\b(front|back|full)[ -](end|stack)\b")
+WORD = re.compile(r"[\w+#]+")
+ASCII_SEPARATORS = str.maketrans({chr(i):' ' for i in range(128) if not WORD.fullmatch(chr(i))})
 
 def terms(s):
     s=s.casefold().replace('bangalore','bengaluru').replace('gurgaon','gurugram')
-    s=re.sub(r'\b(front|back|full)[ -](end|stack)\b',r'\1\2',s)
-    s=re.sub(r'\b(sde|swe)\b','software engineer',s)
-    s=re.sub(r'\b(developers?|engineering|engineers)\b','engineer',s)
-    s=re.sub(r'\bmarketers?\b','marketing',s)
-    s=re.sub(r'\b(sr|snr)\b','senior',s)
-    s=re.sub(r'\bjr\b','junior',s)
-    return set(re.findall(r'[\w+#]+',s))
+    if any(prefix in s for prefix in ('front ', 'back ', 'full ', 'front-', 'back-', 'full-')):
+        s=COMPOUND.sub(r'\1\2',s)
+    # The ASCII table matches WORD, with the Unicode regex retained for
+    # multilingual listings. Scanning long plain text this way is much faster.
+    tokens=set(s.translate(ASCII_SEPARATORS).split() if len(s)>128 and s.isascii() else WORD.findall(s))
+    for token in ALIAS_EXPANSIONS.keys() & tokens:
+        tokens.remove(token)
+        tokens.update(ALIAS_EXPANSIONS[token])
+    # Preserve word-boundary handling in compound tokens such as C++ and C#.
+    if '+' in s or '#' in s:
+        for token in tuple(tokens):
+            if ('+' in token or '#' in token) and ALIAS_WORD.search(token):
+                tokens.remove(token)
+                tokens.update(ALIAS_WORD.sub(lambda m: WORD_ALIASES[m[0]],token).split())
+    return tokens
 
 # A performance role requires a paid acquisition signal. Broad digital
 # marketing titles are candidates for inspection, never sufficient by themselves.
@@ -179,7 +208,19 @@ ALIASES=(
  ('accountant','accounting','accounts executive'),
  ('project manager','project management','project lead'),
 )
+DATA_TITLE = re.compile(
+    r"\b(?:data(?:\s+(?:platform|pipeline|warehouse|infrastructure|integration|analytics|& analytics))?"
+    r"[\s/-]+(?:engineer(?:ing)?|developer|architect)|(?:engineer(?:ing)?|developer)\s*[,/–-]\s*data\b"
+    r"|dateningenieur(?:in)?|daten[- ]engineer|ingénieur(?:e)? (?:de )?(?:données|data)"
+    r"|ingenier[oa] de datos|engenheir[oa] de dados|data[- ]ingenieur)\b",
+    re.I,
+)
+DATA_CONTEXT = re.compile(r"\b(?:data pipelines?|data warehous(?:e|ing)|data engineer(?:ing)?|etl|elt|dimensional model)\b", re.I)
+DATA_EXPLICIT = {"data engineer", "snowflake developer", "snowflake data engineer", "dbt developer"}
+
 PAID=('performance marketing','ppc','paid media','paid search','paid social','google ads','meta ads','search engine marketing','digital marketing')
+ALIAS_TERMS = {alias:terms(alias) for aliases in ALIASES for alias in aliases}
+
 @lru_cache(maxsize=128)
 def plan(role):
     result=[]
@@ -188,7 +229,7 @@ def plan(role):
         tokens=terms(part)
         if not tokens:continue
         paid=bool(SIGNAL.search(part))
-        aliases=next((a for a in ALIASES if any(terms(x)==tokens for x in a)),())
+        aliases=next((a for a in ALIASES if any(ALIAS_TERMS[x]==tokens for x in a)),())
         if paid:aliases=PAID
         result.append((part,tokens,paid,aliases))
     return result
@@ -205,8 +246,28 @@ def evidence(j,role):
     if 'engineer' in tokens and 'manager' not in tokens and tokens.intersection({'frontend','backend','fullstack','ios','android'}):
         tokens.add('software')
     body=j.get('body','')
+    description_terms=None
+
+    def body_terms():
+        nonlocal description_terms
+        if description_terms is None:
+            description_terms=terms(body)
+        return description_terms
+
     best=(0,'')
     for part,required,paid,aliases in plan(role):
+        if part in DATA_EXPLICIT:
+            data_role=DATA_TITLE.search(title)
+            tool="snowflake" if part.startswith("snowflake") else "dbt" if part.startswith("dbt") else ""
+            if data_role and not tool:
+                return 4,'Title · '+part
+            if tool and tool in tokens and (data_role or "engineer" in tokens):
+                return 4,'Title · '+part
+            if tool and (data_role or {"analytics","engineer"} <= tokens) and re.search(rf"\b{tool}\b",body,re.I):
+                best=max(best,(2,'Data role and description · '+tool))
+            elif not tool and "engineer" in tokens and tokens.intersection({"etl","warehouse","pipeline","analytics"}) and DATA_CONTEXT.search(body):
+                best=max(best,(3,'Related title · '+part))
+            continue
         if paid and (UNRELATED.search(title) or (re.search(r'\bppc\b',title,re.I) and
                 re.search('production planning|inventory control|material planning',body,re.I))):continue
         if required<=tokens:
@@ -222,19 +283,19 @@ def evidence(j,role):
                     where='Skills' if j.get('summary')=='skills' else 'Description'
                     best=max(best,(2,where+' · '+hit[0]))
         else:
-            related=next((v for v in aliases if terms(v)<=tokens),None)
+            related=next((v for v in aliases if ALIAS_TERMS[v]<=tokens),None)
             if related:best=max(best,(3,'Related title · '+related))
             elif 'digital' in required and 'marketing' in required and SIGNAL.search(title):
                 best=max(best,(3,'Related title · '+SIGNAL.search(title)[0]))
-            elif (not UNRELATED.search(title) and RELATED.search(title) and
-                  required.intersection({'seo','smm','cro','email','crm','analytics'}) and
-                  required<=terms(body)):
+            elif (required.intersection({'seo','smm','cro','email','crm','analytics'}) and
+                  not UNRELATED.search(title) and RELATED.search(title) and
+                  required<=body_terms()):
                 best=max(best,(2,'Description · '+part))
             elif required & tokens and required-tokens and not (required-tokens)&{'manager','engineer','analyst','executive','director','senior','junior','intern'}:
                 # Match a technology or specialism in the description when the
                 # principal occupation appears in the title, e.g. Python developer.
                 common=required&tokens
-                if common&{'engineer','marketing','designer','analyst','consultant','accountant','nurse','writer','manager','specialist','teacher','recruiter','technician'} and required-tokens<=terms(body):
+                if common&{'engineer','marketing','designer','analyst','consultant','accountant','nurse','writer','manager','specialist','teacher','recruiter','technician'} and required-tokens<=body_terms():
                     if common<={'manager','specialist'} and len(required-tokens)==1:continue
                     best=max(best,(2,'Title and description · '+part))
     return best

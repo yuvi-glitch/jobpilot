@@ -1,65 +1,78 @@
-# Jobpilot
+# JobPilot
 
-A personal job search and application tracker that runs on Windows. Search Indian job portals and employer boards, see why a listing matched, and use your original resume to fill supported application forms.
+Search job boards across India and worldwide, compare a resume with a posting, build a Word resume and track applications in a Windows app that runs on your computer.
 
-**[Quick start](#quick-start) · [Search](#search-for-jobs) · [Portal support](#portal-support) · [Applications](#apply-and-track) · [Privacy](#privacy-and-github) · [Troubleshooting](#troubleshooting)**
+This portfolio fork builds on [kalyanasundaram02/jobpilot](https://github.com/kalyanasundaram02/jobpilot). It adds multi-country discovery, transparent source reports, local resume analysis and creation, cached searches, protected application data and additional safeguards for browser autofill.
+
+**[Quick start](#quick-start) · [Search](#search-for-jobs) · [Resume tools](#resume-tools) · [Sources](#sources-and-coverage) · [Applications](#apply-and-track) · [Privacy](#privacy-and-github)**
+
+![JobPilot comparing a fictional resume against a pasted job description](docs/resume-check.png)
 
 ## Quick start
 
-### Windows x64 package
+Use Python 3.12 x64 on Windows. From the folder containing `app.py`, run these commands in PowerShell.
 
-1. Extract the entire Jobpilot ZIP to a folder you can write to.
-2. Double-click **Start Jobpilot.cmd** and leave the command window open.
-3. Open [127.0.0.1:8741](http://127.0.0.1:8741/) if the browser doesn't open automatically.
-4. Enter a role and location, then select **Search jobs**. The starter listings are a saved example.
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+& ".\Start Jobpilot.cmd"
+```
 
-Press **Ctrl+C** in the command window to stop the server. The full Windows package includes Python and its dependencies. The Lite package needs Python 3.12 x64 and an internet connection on first launch.
+Double-click **Start Jobpilot.cmd** for subsequent launches. Leave the command window open and visit [127.0.0.1:8741](http://127.0.0.1:8741/) if the browser does not open automatically. Launching it again opens the existing site. Press **Ctrl+C** in the command window to stop the server.
 
-### Run from source
+No AI subscription, paid API key or hosting account is required for core features. You need internet access for initial setup, new job listings and employer sites. Microsoft Edge supports optional browser autofill. The initial listings are examples. Run a search to refresh them.
 
-Install Python 3.12 x64. From the folder containing `app.py`, run these commands in Windows PowerShell.
-
-    py -3.12 -m venv .venv
-    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-    .\.venv\Scripts\python.exe app.py
-
-Microsoft Edge is used for browser automation. Search and tracking work without a Codex account. Live searches require internet access.
 
 ## Search for jobs
 
-| Field | Example | How it works |
-| --- | --- | --- |
-| Role | Performance marketer | Searches related titles and checks available descriptions and skills |
-| Location | Chennai | Matches the listed location. Leave blank to search across locations |
-| Experience | 2 years | Checks whether your experience fits the listed range or minimum |
-| Minimum salary | ₹4.5 LPA | Enter `4.5` or `450000` for INR. The top of the advertised range must meet the minimum |
+Use **Search jobs** to check providers and reuse recent feeds. **Search cached jobs** uses only available local feeds and imports. It skips unavailable feeds and labels stale data. Online results may take longer while sources respond. Early matches appear as the first boards finish.
 
-A search for **Performance marketer** can match **Paid Media Executive** by title or **Digital Marketer** when the listing mentions PPC, Google Ads or another paid acquisition skill. A digital marketing title alone won’t match this search. Separate multiple roles with commas to match any of them.
+Cards distinguish **Posted** from **Updated**. Open a listing to see the exact date. **Filters → Posted within** offers the past 24 hours, 3, 7, 14 or 30 days. Only known original posting dates qualify. **Newest** sorts recent postings first. The last check time in Sources tells you when Jobpilot contacted a board.
 
-- Enable **Include jobs with missing experience or pay** to keep otherwise relevant listings that omit these details.
-- Open **Search report** to see expanded keywords, unavailable sources and exclusion counts.
-- Use **Filters** to narrow results by source, company, work mode or posting date. Bookmark jobs to review them in **Saved**.
+**Worldwide, including India** is the default. Use the scope picker for India only, international excluding India, any set of ISO countries, worldwide remote or remote open to India. Enter a city, country or region in the location field to refine the search. Cities such as Chennai, Bengaluru and Dubai have name aliases. Choose whether to include unknown location or eligibility in the scope picker.
 
-Salary and experience estimates depend on what the source publishes. Jobpilot does not convert currencies. Check the original posting before applying.
+Separate roles with commas. Open **Search profile** to edit your local match preferences and load your role list into a search. Results explain the 100-point score using role (40), skills (20), experience (15), location (15), sponsorship (10) and pay (10). Unspecified criteria receive a neutral contribution.
 
-## Portal support
+- **Experience** and **Salary** apply during the search. The top of a comparable advertised pay range must meet the threshold. The default preserves jobs with undisclosed details. For INR searches, `4.5` means ₹4.5 LPA and `450000` means ₹450,000 per year.
+- **Filters** narrow returned results by role, source, country, city, work mode, date, eligibility and match. Select a job to see separate evidence for visa sponsorship, relocation, work permit help, existing authorization, international applicants and remote eligibility.
+- INR estimates are optional. Enable them in **Search settings**. Dated [Frankfurter](https://frankfurter.dev/) rates are cached locally. Jobpilot keeps hourly and daily amounts in the original period and currency.
+- **Saved searches & alerts** stores searches locally. Checks can run every 3, 6, 12 or 24 hours while Jobpilot is open. Alerts are off by default and appear inside Jobpilot. The first successful check establishes a baseline if the same search has not already run.
 
-| Source | Discovery | Application |
-| --- | --- | --- |
-| Greenhouse, Lever, Ashby | Configured employer boards | **Fill & apply** on supported forms |
-| Indeed India, Naukri, Job Hai | Public search pages when accessible | Apply on the portal |
-| Apna, Cutshort, Foundit, Internshala, Shine | Public search pages and selected job descriptions | Apply on the portal |
-| LinkedIn | Browser search and local imports | Apply on LinkedIn or the employer site |
-| Remote OK, Remotive, Jobicy, Arbeitnow | Public feeds | Follow the original listing |
-| Glassdoor, Wellfound, Instahyre and others | External search links under **More portals** | Follow the original listing |
+### Match a new or edited resume
 
-Coverage is partial. Some sites require sign-in, render results with JavaScript or restrict automated access. Job Hai needs a city. A source can return a limited set of results even when more jobs are visible on its website.
+1. In **Discover**, choose **Match resume**. Select your latest PDF or DOCX (10 MB maximum, up to 25 PDF pages). Select the file again after editing it, even if its name stayed the same. Leaving the picker blank uses the saved copy.
+2. Choose **Review keywords**. Check the suggested roles, edit the comma-separated keywords and set the minimum. For example, entering SQL, Python and Snowflake with a minimum of 2 requires at least two of those skills in the job title or description. Enter 3 to require all three.
+3. Choose **Save & search**. This also replaces your application attachment. Jobpilot keeps your contact details. Results show the matching terms. Select **Turn off resume filter** to search normally.
 
-To add employer boards, open the settings gear and enter one board identifier per line under **Additional employer boards**.
+Jobpilot recognizes known job titles, skills, aliases and terms from your search profile. It can miss unusual wording, so add any overlooked terms. A scan needs OCR or an export with selectable text for matching. Roles and locations may go to search providers. Keyword checks run locally on available listings and snippets. External portal searches opened in a separate tab use the portal's own filters.
 
-    gh:stripe
-    ash:notion
-    lever:fampay
+Saved searches with resume matching retain their own roles and use the latest reviewed keywords. Replacing the file through **Profile & resume** pauses those alerts until you review it. A changed selection starts a new alert baseline. No alert submits applications.
+
+## Resume tools
+
+**Resume → ATS check** gives an English-language resume a score out of 100. Ten checks cover readable contact fields, sections, work history, dates, action verbs and measurable outcomes. Each check includes its point value and a suggestion. The score is a local checklist and cannot predict an employer's decision. Check a saved resume or choose a new file without replacing the application copy.
+
+Paste a job description or open a listing and choose **Check resume against this job** to compare recognized skills. Missing terms are suggestions to review. Only include skills you have used.
+
+**Resume → Resume builder** has a live preview and an editable DOCX export. Use **Save draft** to keep a separate local copy. **Check draft** runs the same checklist. **Use for search** lets you review the generated file's keywords before updating the application resume. The builder only formats information you supply.
+
+## Sources and coverage
+
+**Sources** shows automated connectors, individual employer boards, manual/import routes and candidate links. Expand a row to see retrieval and match counts, omissions, observed locations and listing evidence. Export the latest report as CSV. During a search, partial matches appear as sources finish. Cached results and truncated, failed and zero-result responses have separate statuses.
+
+| Sources | Discovery |
+| --- | --- |
+| Greenhouse, Lever, Ashby, SmartRecruiters | Verified public employer boards. Supported application forms retain the original autofill workflow |
+| Himalayas, Remotive, Remote OK, Jobicy, Arbeitnow | Public feeds with original provider attribution |
+| Adzuna | Optional. Copy `.env.example` to `.env` and fill in `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` if you have authorized Adzuna access |
+| Indeed and LinkedIn, including India editions, Naukri and Job Hai | External search or supported local imports |
+| Other board candidates and employers | Interactive links, platform references or unresolved directory entries |
+
+Jobpilot uses bounded requests, provider cooldowns, a cache and explicit page limits. Remote feed refresh windows, quotas, ranking and pagination vary. Search terms and requested locations may go to public providers. Profile data stays local during discovery.
+
+To add a source, choose **Sources → Add source**, then enter its name, HTTPS URL and optional country codes. A supported employer board homepage URL enables its public connector. A documented Remotive category API URL, such as https://remotive.com/api/remote-jobs?category=software-dev, adds a filtered view of its shared feed. A generic public link opens in your browser. Custom automated requests use fixed provider domains and reject redirects. Use settings to enter known board IDs directly, such as `gh:stripe`, `ash:notion`, `lever:fampay`, or `sr:BoschGroup`.
+
+See [GLOBAL_SOURCES.md](GLOBAL_SOURCES.md), [GLOBAL_SOURCES.csv](GLOBAL_SOURCES.csv) and [LIVE_CHECKS.json](LIVE_CHECKS.json) for the registry audit and observed live-search coverage. Some providers block automated access or expose only a limited set of listings. Check the original posting when applying.
 
 ### Import listings and alerts
 
@@ -72,54 +85,51 @@ For recurring imports, save alerts in `private/job-alerts/`. Each search reads t
 ## Apply and track
 
 1. Open your profile and enter your contact details, saved answers and an original PDF or DOCX resume up to 10 MB.
-2. Open a job or use **Select jobs** to prepare a batch. Check the supported and manual counts.
-3. Choose **Fill & apply** where available. Review the answers and attachment in Edge before submitting. Automatic submission is optional on supported forms.
+2. Open a supported posting or use **Select jobs** to choose up to 100. Choose **Quick apply** to check the employers, roles and current resume. The review expires after five minutes. Filling a form may share information with its employer immediately.
+3. **Fill for review** is the default. To authorize automatic submission for only these selected openings, check **Auto-apply** and choose **Start auto-apply**. Only recent direct Greenhouse, Lever and Ashby postings checked within the past day can qualify. Verify the employer and use automation only where permitted.
 4. Check **Applications** for status and any steps that need attention. Confirm receipt on the employer site before retrying an interrupted application.
 
 > **Track manually** records a job in your tracker. It does not send an application. Use **View original** to apply, then update the status yourself.
 
-Jobpilot uses your original resume without rewriting it. Sign-in, verification codes, CAPTCHAs and unfamiliar form fields may require your input. Use automation only where the provider permits it.
+For LinkedIn jobs, choose **Apply on LinkedIn** and complete Easy Apply yourself when available. [LinkedIn prohibits third-party automation](https://www.linkedin.com/help/linkedin/answer/a1341387/prohibited-software-and-extensions).
+
+Jobpilot attaches the original resume. Changed forms, verification, sensitive questions, unknown answers, Codex drafts and missing confirmations can leave an application in **Review**. The agent waits when six tabs are open. Close each reviewed tab to continue. **Stop batch** prevents additional attempts but cannot undo a submission.
 
 ### Optional Codex assistance
 
 Local autofill uses profile information and saved answers. Codex CLI can draft answers to additional screening questions using your career notes.
 
-If you already have Codex CLI installed, verify the connection in a new terminal.
+Under **Agent settings → Optional Codex drafting**, choose **Check installation** to verify the local executable and sign-in status. Windows discovery checks signed installations, including the official VS Code extension. If you have a standalone CLI, you can also run these commands in a terminal.
 
     codex --version
     codex login status
 
 If needed, run `codex login`, restart Jobpilot and open **Agent settings** to test the connection. Enable Codex for a batch only when you want drafting assistance.
 
-Codex sends relevant question and career information to OpenAI. The connection test also uses your account allowance. Keep Codex disabled to avoid model usage. Core search, tracking and local autofill need no paid API key or hosting plan.
+Codex sends relevant question and career information to OpenAI. **Test Codex** sends a fictional question and may use your account allowance. Keep drafting disabled to avoid model usage. The local installation check does not request a model response.
 
 ## Privacy and GitHub
 
-Jobpilot listens on the loopback address `127.0.0.1`. Keep it private. There is no separate app login or application-level database encryption.
+Jobpilot listens on the loopback address `127.0.0.1`. Keep it private and use a trusted Windows account. The server checks host and origin, requires a local API header, caps uploads and sets browser security headers. There is no separate app login. Other programs running as you may access local data.
+
+- On Windows, current-user DPAPI protects the saved application profile, resume, builder draft and reviewed keyword settings. Keep the original document separately. Other Windows accounts may be unable to open these protected records.
+- Search preferences, search results including matched and missing skills, tracking records, source data and older backups may be readable on disk. Keep the entire private folder out of shared directories and Git. The backup made before an upgrade can contain the original unencrypted records.
 
 - `private/local.db` can contain your profile, resume, saved answers, applications, imports and cached listings.
 - Search providers receive search terms and location. Application sites receive information you enter or upload.
-- Keep private data, job alerts and local backups out of version control. Before your first commit, add these entries to `.gitignore`.
-
-    private/
-    Jobpilot-backup-*/
-    .venv/
-    __pycache__/
-    *.py[cod]
-    *.db
-    *.db-*
-    *.eml
-    .env
-    .env.*
-
-Check `git status` and `git ls-files private/` before pushing. Ignore rules do not remove files that Git already tracks. If private files were committed, remove them from the history before publishing.
+- The repository ignores common private files and folders, including `.env`, `.venv`, resumes, alerts, logs and databases. The environment example contains blank placeholders.
+- The first upgraded launch backs up any existing local database to `private/backups/` before saving new settings. Saved jobs, profiles, imports and application tracking use the existing store.
 
 ## Development
 
 | File | Responsibility |
 | --- | --- |
 | `app.py` | FastAPI server, SQLite storage, search and application queues |
-| `sources.py` | Employer feeds, keyword expansion, ranking and filters |
+| `resume_tools.py`, `web/studio.js` | Resume checks, skill comparison, live preview and editable Word export |
+| `resume_search.py`, `local_security.py` | Local document parsing, keyword matching, request boundaries and Windows storage protection |
+| `sources.py` | Original feed formats, title matching and portal helpers |
+| `source_registry.py`, `job_connectors.py` | Source registry, supported connectors and public HTTPS policies |
+| `global_search.py`, `search_rules.py` | Search orchestration, geographic rules, match scores and local alerts |
 | `india.py` | Indian portal searches and listing extraction |
 | `portal_jobs.py` | Portal result parsing and local HTML or email imports |
 | `agent.py` | Playwright form filling and submission |
@@ -132,6 +142,8 @@ Run the offline tests from the project folder with Edge installed.
 
 The tests use sample listings and intercepted browser requests. They do not submit real applications.
 
+Run `python audit_sources.py --links` to refresh the public source audit, `python verify_live.py` to repeat live searches in an isolated database and `python export_coverage.py` to regenerate the coverage reports.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -140,7 +152,7 @@ The tests use sample listings and intercepted browser requests. They do not subm
 | The search shows zero matches | Check **Search report**, allow missing pay or experience and try a broader location. |
 | A portal shows no readable listings | Open the portal in your browser. Use **Import jobs** for supported job links. |
 | Only **Track manually** appears | This listing has no supported application form. Use **View original** to apply. |
-| Results look old | Public results can be cached for 30 minutes and some remote feeds for six hours. Verify availability on the source site. |
+| Results look old | Employer boards are typically cached for 30 minutes. Some remote feeds are cached for six hours. Verify availability on the source site. |
 | Codex is unavailable | Check CLI sign-in and restart Jobpilot so it picks up changes to your Windows PATH. |
 
 ## Third-party notices
